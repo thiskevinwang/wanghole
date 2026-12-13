@@ -1,0 +1,14 @@
+/wanghole
+/wanghole-server
+/bin/
+wanghole-server*.json
+identity.json
+*.sock
+
+# Terraform
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+!**/*.tfvars.example
+**/.terraform.lock.hcl
