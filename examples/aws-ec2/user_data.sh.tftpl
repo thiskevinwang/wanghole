@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+install -d -m 0700 /var/lib/wanghole
+
+%{ if enable_https_tunnels ~}
+LISTEN_ADDR="127.0.0.1:${listen_port}"
+%{ else ~}
+LISTEN_ADDR=":${listen_port}"
+%{ endif ~}
+
+ARGS=(
+  "--listen" "$LISTEN_ADDR"
+  "--state" "/var/lib/wanghole/server.json"
+  "--cidr" "${mesh_cidr}"
+  "--enable-mesh=${enable_mesh}"
+  "--enable-tunnels=${enable_https_tunnels}"
+)
+%{ if enable_mesh && enable_https_tunnels ~}
+ARGS+=("--stun-addr" "0.0.0.0:${listen_port}")
+%{ endif ~}
+%{ if require_auth_key ~}
+ARGS+=("--require-auth-key")
+%{ endif ~}
+%{ if enable_https_tunnels ~}
+ARGS+=(
+  "--tunnel-domain" "${tunnel_domain}"
+  "--public-host" "${tunnel_domain}"
+  "--public-proto" "https"
+)
+%{ endif ~}
+
+cat >/etc/systemd/system/wanghole-server.service <<EOF
+[Unit]
+Description=Wanghole server (mesh=${enable_mesh}, https_tunnels=${enable_https_tunnels})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/wanghole-server $${ARGS[*]}
+WorkingDirectory=/var/lib/wanghole
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+
+ensure_swap() {
+  if [[ ! -f /swapfile ]]; then
+    dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+    chmod 0600 /swapfile
+    mkswap /swapfile
+    swapon /swapfile
+    echo '/swapfile none swap sw 0 0' >>/etc/fstab
+  fi
+}
+
+if [[ -n "${binary_url}" ]]; then
+  curl -fsSL "${binary_url}" -o /usr/local/bin/wanghole-server
+  chmod 0755 /usr/local/bin/wanghole-server
+  systemctl enable --now wanghole-server
+elif [[ -n "${git_repo_url}" ]]; then
+  ensure_swap
+  dnf install -y git golang
+  SRC="/tmp/wanghole-src"
+  rm -rf "$SRC"
+  git clone --depth 1 --branch "${git_ref}" "${git_repo_url}" "$SRC"
+  HOME=/root GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+    go build -C "$SRC" -ldflags="-s -w" -o /usr/local/bin/wanghole-server ./cmd/wanghole-server
+  chmod 0755 /usr/local/bin/wanghole-server
+  rm -rf "$SRC" /tmp/gopath /tmp/gocache
+  systemctl enable --now wanghole-server
+else
+  systemctl enable wanghole-server
+fi
+
+%{ if enable_https_tunnels ~}
+# Install Caddy with the Route53 DNS-01 module for automatic Let's Encrypt wildcard TLS.
+if [[ ! -x /usr/local/bin/caddy ]]; then
+  if ! curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=arm64&p=github.com/caddy-dns/route53" -o /usr/local/bin/caddy; then
+    ensure_swap
+    dnf install -y git golang
+    HOME=/root GOPATH=/tmp/caddy-go GOCACHE=/tmp/caddy-cache \
+      go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+    HOME=/root GOPATH=/tmp/caddy-go GOCACHE=/tmp/caddy-cache \
+      /tmp/caddy-go/bin/xcaddy build --with github.com/caddy-dns/route53 --output /usr/local/bin/caddy
+    rm -rf /tmp/caddy-go /tmp/caddy-cache
+  fi
+  chmod 0755 /usr/local/bin/caddy
+fi
+
+id -u caddy >/dev/null 2>&1 || useradd --system --home /var/lib/caddy --create-home --shell /sbin/nologin caddy
+install -d -m 0755 -o caddy -g caddy /etc/caddy /var/lib/caddy
+
+cat >/etc/caddy/Caddyfile <<'CADDYEOF'
+{
+%{ if acme_email != "" ~}
+	email ${acme_email}
+%{ endif ~}
+}
+
+${tunnel_domain}, *.${tunnel_domain} {
+	tls {
+		dns route53 {
+			region ${aws_region}
+		}
+	}
+	reverse_proxy 127.0.0.1:${listen_port} {
+		flush_interval -1
+	}
+}
+CADDYEOF
+
+cat >/etc/systemd/system/caddy.service <<'EOF'
+[Unit]
+Description=Caddy wildcard TLS ingress for Wanghole HTTPS tunnels
+After=network-online.target wanghole-server.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+Environment=HOME=/var/lib/caddy
+ExecStart=/usr/local/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+LimitNOFILE=65536
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now caddy
+%{ endif ~}

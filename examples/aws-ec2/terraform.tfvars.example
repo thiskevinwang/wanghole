@@ -1,0 +1,33 @@
+aws_region       = "us-east-1"
+name_prefix      = "wanghole"
+instance_type    = "t4g.nano"
+use_spot         = false
+require_auth_key = true
+
+# ---------------------------------------------------------------------------
+# Choose one product surface, the other, or both:
+#
+#   Option A (Private Mesh only):       enable_mesh = true,  enable_https_tunnels = false
+#   Option B (HTTPS Tunnels only):      enable_mesh = false, enable_https_tunnels = true
+#   Option C (Both Mesh + Tunnels):     enable_mesh = true,  enable_https_tunnels = true
+# ---------------------------------------------------------------------------
+
+enable_mesh          = true
+enable_https_tunnels = false
+
+# Required when enable_https_tunnels = true:
+# tunnel_domain   = "tunnel.example.com"
+# route53_zone_id = "Z0123456789ABCDEFGHIJ"
+# acme_email      = "ops@example.com"
+
+# Optional: open TCP ports on the security group for `wanghole tunnel tcp` (requires enable_https_tunnels = true).
+# enable_tcp_tunnel_ports = true
+# tcp_tunnel_port_min     = 20000
+# tcp_tunnel_port_max     = 20010
+
+# Optional: enable direct SSH for upload-local-build.sh (SSM shell is enabled by default without port 22).
+# ssh_public_key    = "ssh-ed25519 AAAA..."
+# ssh_allowed_cidrs = ["203.0.113.10/32"]
+
+git_repo_url = "https://github.com/thiskevinwang/wanghole.git"
+git_ref      = "main"
